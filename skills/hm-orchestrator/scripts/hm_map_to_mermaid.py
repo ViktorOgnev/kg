@@ -20,6 +20,7 @@ The renderer accepts an optional top-level `topology` block:
     "metrics": "separate_band | inline",
     "tasks": "auto | linked | board",
     "link_mode": "smart_tags | arrows",
+    "layout_engine": "dagre | elk",
     "note_lane": "bottom | inline",
     "blocker_lane": "bottom | inline"
   }
@@ -40,9 +41,9 @@ BLOCKER_COLOR = "#FFA391"
 EDGE_COLOR = "#70736D"
 
 PRIORITY_EDGE_COLORS = {
-    "high": "#C0392B",
-    "mid": "#D68910",
-    "low": "#7F8C8D",
+    "high": "#FF7373",
+    "mid": "#FFC831",
+    "low": "#8FD14F",
 }
 PRIORITY_RANK = {"low": 1, "mid": 2, "high": 3}
 
@@ -53,7 +54,7 @@ DEFAULT_TOPOLOGY = {
     "link_mode": "smart_tags",
     "note_lane": "bottom",
     "blocker_lane": "bottom",
-    "layout_engine": "elk",
+    "layout_engine": "dagre",
 }
 
 
@@ -169,24 +170,21 @@ def task_lane(task: dict) -> str:
 def build_mermaid(data: dict) -> str:
     topology = merge_topology(data)
 
-    frontmatter = [
-        "---",
-        "config:",
-        f"  layout: {topology['layout_engine']}",
-        "  look: classic",
-        "  htmlLabels: false",
-    ]
     if topology["layout_engine"] == "elk":
-        frontmatter.extend(
-            [
-                "  elk:",
-                "    mergeEdges: false",
-                "    nodePlacementStrategy: LINEAR_SEGMENTS",
-            ]
-        )
-    frontmatter.append("---")
-
-    lines: list[str] = frontmatter + ["flowchart RL"]
+        lines = [
+            "---",
+            "config:",
+            "  layout: elk",
+            "  look: classic",
+            "  htmlLabels: false",
+            "  elk:",
+            "    mergeEdges: false",
+            "    nodePlacementStrategy: LINEAR_SEGMENTS",
+            "---",
+        ]
+    else:
+        lines = ['%%{init: {"layout": "dagre", "flowchart": {"htmlLabels": false}} }%%']
+    lines.append("flowchart RL")
     edge_meta: list[dict] = []
     node_ids: dict[str, str] = {}
 
@@ -200,14 +198,15 @@ def build_mermaid(data: dict) -> str:
     lines.append("classDef hidden fill:transparent,stroke:transparent,color:transparent;")
 
     goal = data.get("goal") or {}
-    goal_id = sanitize_id(goal.get("id") or "goal")
+    goal_key = goal.get("id") or "goal"
+    goal_id = sanitize_id(goal_key)
     goal_anchor = "_goal_band_anchor"
     lines.append('subgraph goal_band["Цель"]')
     lines.append("direction TB")
     lines.append(hidden_node(goal_anchor))
     lines.append(f'{goal_id}{node(f"Цель: {goal.get("name") or "Цель"}", "goal")}')
     lines.append("end")
-    node_ids[goal.get("id") or goal_id] = goal_id
+    node_ids[goal_key] = goal_id
 
     metric_ids: list[str] = []
     metric_anchor = "_metric_band_anchor"
@@ -359,26 +358,30 @@ def build_mermaid(data: dict) -> str:
     subject_to_goal_priority: dict[str, str | None] = {}
     for hypothesis in data.get("hypotheses") or []:
         subject_ref = hypothesis.get("subject_ref")
-        if subject_ref:
+        if subject_ref and hypothesis.get("linkage") != "direct":
             subject_to_goal_priority[subject_ref] = max_priority(subject_to_goal_priority.get(subject_ref), hypothesis.get("priority"))
 
     for subject_ref, priority in subject_to_goal_priority.items():
         if subject_ref in node_ids:
             add_edge(lines, edge_meta, node_ids[subject_ref], goal_id, priority)
 
-    for hypothesis in data.get("hypotheses") or []:
-        hypothesis_id = hypothesis_ids.get(hypothesis.get("id"))
-        if not hypothesis_id:
-            continue
+    for idx, hypothesis in enumerate(data.get("hypotheses") or [], start=1):
+        hypothesis_id = hypothesis_ids[hypothesis.get("id") or f"h{idx}"]
+        linkage = hypothesis.get("linkage")
         subject_ref = hypothesis.get("subject_ref")
-        if subject_ref and subject_ref in node_ids:
-            add_edge(lines, edge_meta, hypothesis_id, node_ids[subject_ref], hypothesis.get("priority"))
+        goal_ref = hypothesis.get("goal_ref")
+        priority = hypothesis.get("priority")
+        if linkage == "direct" or (not linkage and not subject_ref):
+            if not goal_ref or goal_ref in (goal_key, goal.get("name")):
+                add_edge(lines, edge_meta, hypothesis_id, goal_id, priority)
+        elif subject_ref in node_ids:
+            add_edge(lines, edge_meta, hypothesis_id, node_ids[subject_ref], priority)
 
         if topology["link_mode"] == "arrows":
             for impact in hypothesis.get("then_metrics_impact") or []:
                 metric_ref = impact.get("metric")
                 if metric_ref in node_ids:
-                    add_edge(lines, edge_meta, hypothesis_id, node_ids[metric_ref], hypothesis.get("priority"))
+                    add_edge(lines, edge_meta, hypothesis_id, node_ids[metric_ref], priority)
 
     for task in tasks:
         task_id = task_nodes.get(task.get("id"))
